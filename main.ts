@@ -1,70 +1,96 @@
-// Entry writer for the make.fun "One-Line Language Roast" bounty.
-// Reads the one-line entry shipped beside this file, checks it against
-// the competition gate, and copies it byte-for-byte into the output dir.
+// One-Line Language Roast — entry writer.
 //
-// Gate (from the kit rules): /output/entry.txt must be UTF-8 text of
-// 1 to 160 characters, not only whitespace, and a single line.
+// The program ships the one-line roast kept in entry.txt beside
+// this file: it loads the file, audits it against the competition
+// gate, and publishes the exact bytes to $MAKEFUN_OUTPUT_DIR/entry.txt
+// (default /output). The published file is then read back and
+// compared byte for byte, so a bad write fails here rather than
+// in front of the judge.
+//
+// Gate, from the competition kit: /output/entry.txt must be UTF-8
+// text of 1 to 160 characters, a single line, and not only
+// whitespace. The trailing newline in the shipped file belongs to
+// the file, not the roast: the audit measures the line without it,
+// while the bytes published keep it, exactly as shipped.
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_CHARS = 160;
+const ROAST_LIMIT = 160;
 
-// The entry lives next to this script, so the program works no matter
-// which directory it is launched from.
-const here = dirname(fileURLToPath(import.meta.url));
-const sourcePath = join(here, "entry.txt");
+const folder = dirname(fileURLToPath(import.meta.url));
+const roastFile = join(folder, "entry.txt");
 
-// The grader sets MAKEFUN_OUTPUT_DIR; fall back to /output.
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const outPath = join(outDir, "entry.txt");
-
-function fail(message) {
-  console.error(`error: ${message}`);
+function stop(why: string): never {
+  console.error(`language-roast: ${why}`);
   process.exit(1);
 }
 
-// 1. Load the shipped entry as raw bytes, so nothing is re-encoded.
-let raw;
-try {
-  raw = readFileSync(sourcePath);
-} catch (err) {
-  fail(`cannot read ${sourcePath}: ${err.code ?? err.message}`);
+function load(): Buffer {
+  if (!existsSync(roastFile)) {
+    stop(`no entry file at ${roastFile}`);
+  }
+  try {
+    return readFileSync(roastFile);
+  } catch (caught) {
+    stop(`cannot read ${roastFile}: ${(caught as Error).message}`);
+  }
 }
 
-// 2. Decode as UTF-8 and check the gate. Invalid UTF-8 would be silently
-//    replaced by the decoder, so re-encode and compare to catch it: the
-//    gate requires real UTF-8 text, not a lossy approximation.
-const text = raw.toString("utf8");
-if (!Buffer.from(text, "utf8").equals(raw)) {
-  fail("entry.txt is not valid UTF-8");
+function gate(raw: Buffer): string {
+  let roast: string;
+  try {
+    // fatal:true makes bad UTF-8 throw instead of silently
+    // replacing bytes with replacement characters.
+    roast = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
+    stop("entry.txt is not valid UTF-8");
+  }
+  if (roast!.endsWith("\r\n")) roast = roast!.slice(0, -2);
+  else if (roast!.endsWith("\n")) roast = roast!.slice(0, -1);
+
+  // One pass over the line: count characters in code points (so
+  // an emoji or a star counts as one), reject extra lines and
+  // control characters, and notice whether anything visible is
+  // actually there.
+  let total = 0;
+  let visible = false;
+  for (const mark of roast!) {
+    total += 1;
+    if (mark === "\n" || mark === "\r") {
+      stop("entry must be a single line");
+    }
+    const point = mark.codePointAt(0)!;
+    if (point < 0x20 || point === 0x7f) {
+      stop("entry must not contain control characters");
+    }
+    if (mark.trim() !== "") visible = true;
+  }
+  if (total < 1 || total > ROAST_LIMIT) {
+    stop(`entry is ${total} characters, must be 1 to ${ROAST_LIMIT}`);
+  }
+  if (!visible) {
+    stop("entry is only whitespace");
+  }
+  if (roast! !== roast!.trim()) {
+    stop("entry must not start or end with whitespace");
+  }
+  return roast!;
 }
 
-// A trailing line ending is part of the file on disk but not part of the
-// line itself, so it is set aside for the checks below and kept in the
-// bytes we write out.
-const line = text.replace(/\r?\n$/, "");
-const chars = [...line];
-
-if (chars.length < 1 || chars.length > MAX_CHARS) {
-  fail(`entry is ${chars.length} characters, must be 1 to ${MAX_CHARS}`);
-}
-if (line.trim().length === 0) {
-  fail("entry is only whitespace");
-}
-if (line.includes("\n") || line.includes("\r")) {
-  fail("entry must be a single line");
+function ship(raw: Buffer, roast: string): void {
+  const out = (process.env.MAKEFUN_OUTPUT_DIR ?? "").trim() || "/output";
+  mkdirSync(out, { recursive: true });
+  const where = join(out, "entry.txt");
+  writeFileSync(where, raw);
+  const back = readFileSync(where);
+  if (!back.equals(raw)) {
+    stop("published output does not match the shipped entry");
+  }
+  console.log(`wrote ${raw.length} bytes (${[...roast].length} characters) to ${where}`);
 }
 
-// 3. Write the entry out, creating the output directory if needed.
-mkdirSync(outDir, { recursive: true });
-writeFileSync(outPath, raw);
-
-// 4. Read the output back and confirm it matches byte for byte.
-const written = readFileSync(outPath);
-if (!written.equals(raw)) {
-  fail("output file differs from entry.txt after writing");
-}
-
-console.log(`wrote ${raw.length} bytes (${chars.length} characters) to ${outPath}`);
+const bytes = load();
+const roast = gate(bytes);
+ship(bytes, roast);
