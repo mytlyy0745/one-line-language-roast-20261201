@@ -1,0 +1,1 @@
+TypeScript promised JavaScript with types, then invented `any` so JavaScript could keep lying with a straight face.
